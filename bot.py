@@ -38,7 +38,7 @@ async def setup_hook():
 async def on_ready():
     await client.add_cog(VerificationModule(client, client.con))
     await client.add_cog(ScheduleModule(client, client.con))
-    await client.add_cog(misc.MiscModule(client))
+    await client.add_cog(misc.MiscModule(client, client.con))
 
     await tree.sync()
 
@@ -80,6 +80,16 @@ async def initialise_db():
     await cur.execute(
         'CREATE TABLE IF NOT EXISTS synced_verification_messages (id INTEGER PRIMARY KEY, guild_id INTEGER, channel_id '
         'INTEGER, message_id INTEGER)'
+    )
+
+    await cur.execute(
+        'CREATE TABLE IF NOT EXISTS active_censor_sessions ('
+        'id INTEGER PRIMARY KEY AUTOINCREMENT, '
+        'guild_id INTEGER NOT NULL, '
+        'user_id INTEGER NOT NULL UNIQUE, '
+        'role_id INTEGER NOT NULL, '
+        'unmute_at REAL NOT NULL'
+        ')'
     )
 
     try:
