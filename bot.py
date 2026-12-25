@@ -27,7 +27,6 @@ client = commands.Bot(command_prefix='$', intents=intents)
 
 tree = client.tree
 
-
 embed_messages = {}
 
 @client.event
@@ -49,6 +48,7 @@ async def on_ready():
     game = discord.Game("mootje.be")
     await client.change_presence(status=discord.Status.dnd, activity=game)
 
+    # deprecated, zie issue #28
     await client.get_cog("verification").refresh_messages()
 
     logging.info("BOT IS READY")

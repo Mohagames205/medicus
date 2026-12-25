@@ -4,7 +4,7 @@ import os
 import re
 import time as pytime
 from typing import Optional
-
+import secrets
 import aiosqlite
 import discord
 from discord import app_commands
@@ -52,7 +52,7 @@ class UnblockView(discord.ui.View):
         self.cog = cog
 
     @discord.ui.button(label="Selfblock opheffen", emoji="🔓",
-                       style=discord.ButtonStyle.danger, custom_id="self_censor:unblock")
+                       style=discord.ButtonStyle.danger, custom_id="focus:unblock")
     async def unblock(self, interaction: discord.Interaction, button: discord.ui.Button):
         active = await self.cog._fetch(
             "SELECT 1 FROM active_censor_sessions WHERE user_id = ?", (interaction.user.id,))
@@ -62,16 +62,18 @@ class UnblockView(discord.ui.View):
                          if active else "Er is geen actieve blokkade meer."),
             color=discord.Color.green() if active else discord.Color.light_grey(),
         )
-        await interaction.response.edit_message(content=None, embed=embed, view=None)
+        await interaction.response.edit_message(content=None, embed=embed, view=None, delete_after=15)
         if not active:
             return
 
         try:
             await self.cog.unblock_anywhere(interaction.user.id)
         except Exception:
-            logger.exception("Selfblock opheffen mislukt voor user %s", interaction.user.id)
+            error_id = secrets.token_hex(3)[:5].upper()
+            logger.exception("[%s] Selfblock opheffen mislukt voor user %s",
+                             error_id, interaction.user.id)
             embed.title = "⚠️ Opheffen mislukt"
-            embed.description = "Probeer het opnieuw met de knop."
+            embed.description = f"Meld volgende foutcode aan een bestuurslid: `{error_id}`"
             embed.color = discord.Color.red()
             await interaction.edit_original_response(embed=embed, view=self)
 
@@ -80,17 +82,10 @@ class MiscModule(commands.Cog, name="misc"):
     def __init__(self, bot: commands.Bot, con: Optional[aiosqlite.Connection] = None):
         self.bot = bot
         self.con = con
-        self.owns_con = False
         self.lock = asyncio.Lock()  # keeps blocking and unblocking from overlapping
         self.view: Optional[UnblockView] = None
 
     async def cog_load(self) -> None:
-        if self.con is None:
-            self.con = getattr(self.bot, "con", None)
-        if self.con is None:
-            self.con = await aiosqlite.connect("bot.db")
-            self.owns_con = True
-
         await self._write(
             "CREATE TABLE IF NOT EXISTS active_censor_sessions ("
             "id INTEGER PRIMARY KEY AUTOINCREMENT, "
@@ -106,8 +101,6 @@ class MiscModule(commands.Cog, name="misc"):
     async def cog_unload(self) -> None:
         self.expire_sessions.cancel()
         self.view.stop()
-        if self.owns_con:
-            await self.con.close()
 
     # --- database ---
 
@@ -179,7 +172,7 @@ class MiscModule(commands.Cog, name="misc"):
                     else:
                         await self._write(
                             "DELETE FROM active_censor_sessions WHERE user_id = ?", (user_id,))
-        except Exception:  # an uncaught error would stop the loop for good
+        except Exception:
             logger.exception("Fout in expire_sessions")
 
     @expire_sessions.before_loop
@@ -188,11 +181,13 @@ class MiscModule(commands.Cog, name="misc"):
 
     # --- commands ---
 
-    @app_commands.command(name="self_censor",
+    @app_commands.command(name="focus",
                           description="Elimineert alle afleidingen in deze discord")
-    @app_commands.describe(time="De tijdsduur voor zelfcensuur (bijv. 5s, 5m, 5u, 1u30m)")
+    @app_commands.describe(time="De tijdsduur voor zelfcensuur (bijv. 5s, 5m, 5u, 1u30m)",
+                           hardcore="Stuurt geen knop om de block op te heffen")
     @app_commands.guild_only()
-    async def self_censor(self, interaction: discord.Interaction, time: str):
+    async def focus(self, interaction: discord.Interaction, time: str,
+                          hardcore: bool = False):
         await interaction.response.defer(ephemeral=True)
         guild, member = interaction.guild, interaction.user
 
@@ -244,26 +239,10 @@ class MiscModule(commands.Cog, name="misc"):
             ),
             color=discord.Color.brand_red(),
         )
-        await interaction.followup.send(embed=embed, view=self.view, ephemeral=True)
+        view = discord.utils.MISSING if hardcore else self.view
+        await interaction.followup.send(embed=embed, view=view, ephemeral=True)
 
         try:
-            await member.send(f"Je selfblock loopt tot <t:{stamp}:f>.", view=self.view)
+            await member.send(f"Je selfblock loopt tot <t:{stamp}:f>.", view=view)
         except discord.HTTPException:  # DMs are closed
             logger.info("Kon geen DM sturen naar user %s", member.id)
-
-    @app_commands.command(name="unblock", description="Hef je selfblock op")
-    @app_commands.allowed_installs(guilds=True, users=False)
-    @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=False)
-    async def unblock(self, interaction: discord.Interaction):
-        await interaction.response.defer(ephemeral=True)
-
-        try:
-            removed = await self.unblock_anywhere(interaction.user.id)
-        except discord.HTTPException:
-            logger.exception("Selfblock opheffen mislukt voor user %s", interaction.user.id)
-            await interaction.followup.send("Opheffen is mislukt, probeer het opnieuw.", ephemeral=True)
-            return
-
-        await interaction.followup.send(
-            "🔓 Je selfblock is opgeheven." if removed else "Je hebt geen actieve selfblock.",
-            ephemeral=True)
