@@ -65,7 +65,7 @@ class UnblockView(discord.ui.View):
             return
 
         embed = discord.Embed(
-            title="🔓 Selfblock Opgeheven",
+            title="🔓 Selfblock opgeheven",
             description=("Je selfblock is beëindigd. Je hebt weer toegang tot de server!"
                          if removed else "Er was geen actieve blokkade meer."),
             color=discord.Color.green(),
@@ -106,7 +106,6 @@ class MiscModule(commands.Cog, name="misc"):
         if self.owns_con:
             await self.con.close()
 
-    # --- database ---
 
     async def _write(self, sql: str, params: tuple = ()) -> None:
         await self.con.execute(sql, params)
@@ -116,15 +115,12 @@ class MiscModule(commands.Cog, name="misc"):
         async with self.con.execute(sql, params) as cursor:
             return await cursor.fetchall()
 
-    # --- roles ---
-
     def _find_role(self, guild: discord.Guild) -> Optional[discord.Role]:
         role_id = os.getenv("CENSOR_ROLE_ID", "")
         role = guild.get_role(int(role_id)) if role_id.isdecimal() else None
         return role or discord.utils.get(guild.roles, name=ROLE_NAME)
 
     async def _remove_role(self, guild: discord.Guild, user_id: int, role_id: int) -> bool:
-        """Remove the role. Return True if the member had it."""
         try:
             member = guild.get_member(user_id) or await guild.fetch_member(user_id)
             had_role = member.get_role(role_id) is not None
@@ -134,7 +130,6 @@ class MiscModule(commands.Cog, name="misc"):
         return had_role
 
     async def unblock_user(self, guild: discord.Guild, user_id: int) -> bool:
-        """End a user's selfblock now. Return True if there was one."""
         async with self.lock:
             key = (guild.id, user_id)
             rows = await self._fetch(
@@ -148,8 +143,6 @@ class MiscModule(commands.Cog, name="misc"):
             await self._write(
                 "DELETE FROM active_censor_sessions WHERE guild_id = ? AND user_id = ?", key)
             return had_role or bool(rows)
-
-    # --- expiry: one loop handles all timers, including those from before a restart ---
 
     @tasks.loop(seconds=1)
     async def expire_sessions(self):
@@ -172,7 +165,7 @@ class MiscModule(commands.Cog, name="misc"):
                     else:
                         await self._write(
                             "DELETE FROM active_censor_sessions WHERE user_id = ?", (user_id,))
-        except Exception:  # an uncaught error would stop the loop for good
+        except Exception:
             logger.exception("Fout in expire_sessions")
 
     @expire_sessions.before_loop
@@ -206,10 +199,11 @@ class MiscModule(commands.Cog, name="misc"):
 
                 role = self._find_role(guild) or await guild.create_role(
                     name=ROLE_NAME, permissions=discord.Permissions.none(),
-                    reason="Role for self_censor command")
+                    reason="Role for self_censor command",
+                    color=discord.Colour.red()
+                )
                 unmute_at = pytime.time() + seconds
 
-                # Save first: a crash can then never leave someone blocked forever.
                 await self._write(
                     "INSERT INTO active_censor_sessions (guild_id, user_id, role_id, unmute_at) "
                     "VALUES (?, ?, ?, ?) ON CONFLICT(user_id) DO UPDATE SET "
@@ -228,12 +222,11 @@ class MiscModule(commands.Cog, name="misc"):
 
         stamp = int(unmute_at)
         embed = discord.Embed(
-            title="🛡️ Focus Modus Geactiveerd",
+            title="🛡️ Block geactiveerd",
             description=(
                 f"Je hebt jezelf succesvol geblokkeerd voor **{time}**.\n\n"
                 f"⏳ **Verloopt over:** <t:{stamp}:R> (<t:{stamp}:f>)\n"
-                "⚠️ Serverkanalen en meldingen zijn tijdelijk uitgeschakeld om afleiding te voorkomen.\n\n"
-                "Heb je toch eerder toegang nodig? Klik dan op de onderstaande knop."
+                "⚠️ Serverkanalen zijn tijdelijk uitgeschakeld om afleiding te voorkomen.\n\n"
             ),
             color=discord.Color.brand_red(),
         )
