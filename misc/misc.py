@@ -46,31 +46,34 @@ def parse_time_to_seconds(time_str: str) -> Optional[int]:
 
 
 class UnblockView(discord.ui.View):
-    """Persistent view: the button keeps working after a restart."""
 
     def __init__(self, cog: "MiscModule"):
         super().__init__(timeout=None)
         self.cog = cog
 
-    # The message is ephemeral, so only the blocked user can click this.
     @discord.ui.button(label="Selfblock opheffen", emoji="🔓",
                        style=discord.ButtonStyle.danger, custom_id="self_censor:unblock")
     async def unblock(self, interaction: discord.Interaction, button: discord.ui.Button):
-        await interaction.response.defer()
-        try:
-            removed = await self.cog.unblock_user(interaction.guild, interaction.user.id)
-        except discord.HTTPException:
-            logger.exception("Selfblock opheffen mislukt voor user %s", interaction.user.id)
-            await interaction.followup.send("Opheffen is mislukt, probeer het opnieuw.", ephemeral=True)
+        active = await self.cog._fetch(
+            "SELECT 1 FROM active_censor_sessions WHERE user_id = ?", (interaction.user.id,))
+        embed = discord.Embed(
+            title="🔓 Selfblock opgeheven" if active else "ℹ️ Selfblock was al opgeheven",
+            description=("Je selfblock is beëindigd. Je hebt weer toegang tot de server!"
+                         if active else "Er is geen actieve blokkade meer."),
+            color=discord.Color.green() if active else discord.Color.light_grey(),
+        )
+        await interaction.response.edit_message(content=None, embed=embed, view=None)
+        if not active:
             return
 
-        embed = discord.Embed(
-            title="🔓 Selfblock opgeheven",
-            description=("Je selfblock is beëindigd. Je hebt weer toegang tot de server!"
-                         if removed else "Er was geen actieve blokkade meer."),
-            color=discord.Color.green(),
-        )
-        await interaction.edit_original_response(embed=embed, view=None)
+        try:
+            await self.cog.unblock_anywhere(interaction.user.id)
+        except Exception:
+            logger.exception("Selfblock opheffen mislukt voor user %s", interaction.user.id)
+            embed.title = "⚠️ Opheffen mislukt"
+            embed.description = "Probeer het opnieuw met de knop."
+            embed.color = discord.Color.red()
+            await interaction.edit_original_response(embed=embed, view=self)
 
 
 class MiscModule(commands.Cog, name="misc"):
@@ -106,6 +109,7 @@ class MiscModule(commands.Cog, name="misc"):
         if self.owns_con:
             await self.con.close()
 
+    # --- database ---
 
     async def _write(self, sql: str, params: tuple = ()) -> None:
         await self.con.execute(sql, params)
@@ -114,6 +118,8 @@ class MiscModule(commands.Cog, name="misc"):
     async def _fetch(self, sql: str, params: tuple = ()) -> list:
         async with self.con.execute(sql, params) as cursor:
             return await cursor.fetchall()
+
+    # --- roles ---
 
     def _find_role(self, guild: discord.Guild) -> Optional[discord.Role]:
         role_id = os.getenv("CENSOR_ROLE_ID", "")
@@ -144,6 +150,14 @@ class MiscModule(commands.Cog, name="misc"):
                 "DELETE FROM active_censor_sessions WHERE guild_id = ? AND user_id = ?", key)
             return had_role or bool(rows)
 
+    async def unblock_anywhere(self, user_id: int) -> bool:
+        rows = await self._fetch(
+            "SELECT guild_id FROM active_censor_sessions WHERE user_id = ?", (user_id,))
+        guild = self.bot.get_guild(rows[0][0]) if rows else None
+        return await self.unblock_user(guild, user_id) if guild else False
+
+    # --- expiry ---
+
     @tasks.loop(seconds=1)
     async def expire_sessions(self):
         try:
@@ -165,12 +179,14 @@ class MiscModule(commands.Cog, name="misc"):
                     else:
                         await self._write(
                             "DELETE FROM active_censor_sessions WHERE user_id = ?", (user_id,))
-        except Exception:
+        except Exception:  # an uncaught error would stop the loop for good
             logger.exception("Fout in expire_sessions")
 
     @expire_sessions.before_loop
     async def before_expire_sessions(self):
         await self.bot.wait_until_ready()
+
+    # --- commands ---
 
     @app_commands.command(name="self_censor",
                           description="Elimineert alle afleidingen in deze discord")
@@ -199,9 +215,7 @@ class MiscModule(commands.Cog, name="misc"):
 
                 role = self._find_role(guild) or await guild.create_role(
                     name=ROLE_NAME, permissions=discord.Permissions.none(),
-                    reason="Role for self_censor command",
-                    color=discord.Colour.red()
-                )
+                    reason="Role for self_censor command", color=discord.Color.red())
                 unmute_at = pytime.time() + seconds
 
                 await self._write(
@@ -226,8 +240,30 @@ class MiscModule(commands.Cog, name="misc"):
             description=(
                 f"Je hebt jezelf succesvol geblokkeerd voor **{time}**.\n\n"
                 f"⏳ **Verloopt over:** <t:{stamp}:R> (<t:{stamp}:f>)\n"
-                "⚠️ Serverkanalen zijn tijdelijk uitgeschakeld om afleiding te voorkomen.\n\n"
+                "⚠️ Chats zijn tijdelijk uitgeschakeld om afleiding te voorkomen."
             ),
             color=discord.Color.brand_red(),
         )
         await interaction.followup.send(embed=embed, view=self.view, ephemeral=True)
+
+        try:
+            await member.send(f"Je selfblock loopt tot <t:{stamp}:f>.", view=self.view)
+        except discord.HTTPException:  # DMs are closed
+            logger.info("Kon geen DM sturen naar user %s", member.id)
+
+    @app_commands.command(name="unblock", description="Hef je selfblock op")
+    @app_commands.allowed_installs(guilds=True, users=False)
+    @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=False)
+    async def unblock(self, interaction: discord.Interaction):
+        await interaction.response.defer(ephemeral=True)
+
+        try:
+            removed = await self.unblock_anywhere(interaction.user.id)
+        except discord.HTTPException:
+            logger.exception("Selfblock opheffen mislukt voor user %s", interaction.user.id)
+            await interaction.followup.send("Opheffen is mislukt, probeer het opnieuw.", ephemeral=True)
+            return
+
+        await interaction.followup.send(
+            "🔓 Je selfblock is opgeheven." if removed else "Je hebt geen actieve selfblock.",
+            ephemeral=True)
