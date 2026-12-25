@@ -27,9 +27,6 @@ client = commands.Bot(command_prefix='$', intents=intents)
 
 tree = client.tree
 
-
-embed_messages = {}
-
 @client.event
 async def setup_hook():
     client.con = await initialise_db()
@@ -70,7 +67,7 @@ async def initialise_db():
         'CREATE TABLE IF NOT EXISTS calendars (id INTEGER PRIMARY KEY, link TEXT, phase INTEGER UNIQUE);')
 
     await cur.execute(
-        'CREATE TABLE IF NOT EXISTS verification_codes (id INTEGER PRIMARY KEY, code INTEGER, email VARCHAR(255) UNIQUE)'
+        'CREATE TABLE IF NOT EXISTS verification_codes (id INTEGER PRIMARY KEY, code INTEGER, email VARCHAR(255) UNIQUE, generated_at TIMESTAMP)'
     )
 
     await cur.execute(
@@ -81,15 +78,6 @@ async def initialise_db():
         'CREATE TABLE IF NOT EXISTS synced_verification_messages (id INTEGER PRIMARY KEY, guild_id INTEGER, channel_id '
         'INTEGER, message_id INTEGER)'
     )
-
-    try:
-        await cur.execute(
-            'ALTER TABLE verification_codes ADD COLUMN generated_at TIMESTAMP')
-
-        await cur.execute(
-            "UPDATE verification_codes SET generated_at = datetime('now') WHERE generated_at IS NULL;")
-    except Exception as e:
-        print(e)
 
 
     await con.commit()
