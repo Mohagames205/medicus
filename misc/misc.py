@@ -239,10 +239,11 @@ class MiscModule(commands.Cog, name="misc"):
             ),
             color=discord.Color.brand_red(),
         )
-        view = discord.utils.MISSING if hardcore else self.view
-        await interaction.followup.send(embed=embed, view=view, ephemeral=True)
+        ephemeral_view = discord.utils.MISSING if hardcore else UnblockView(self)
+        await interaction.followup.send(embed=embed, view=ephemeral_view, ephemeral=True)
 
+        dm_view = discord.utils.MISSING if hardcore else self.view
         try:
-            await member.send(f"Je selfblock loopt tot <t:{stamp}:f>.", view=view)
+            await member.send(f"Je selfblock loopt tot <t:{stamp}:f>.", view=dm_view)
         except discord.HTTPException:  # DMs are closed
             logger.info("Kon geen DM sturen naar user %s", member.id)
