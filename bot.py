@@ -52,7 +52,8 @@ async def on_ready():
 
 @tree.command(name="ping", description="Check bot latency")
 async def ping(interaction: discord.Interaction):
-    await interaction.response.send_message("Pong!")
+    latency_ms = round(interaction.client.latency * 1000)
+    await interaction.response.send_message(f"Pong! Latency: {latency_ms}ms")
 
 async def initialise_db():
     con = await aiosqlite.connect("bot.db")
