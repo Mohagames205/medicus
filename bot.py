@@ -1,6 +1,7 @@
 import logging
 import os
 import sqlite3
+import asyncio
 
 import aiosqlite
 import discord
@@ -89,5 +90,14 @@ async def initialise_db():
     return con
 
 
-client.run(os.getenv("TOKEN"))
 
+async def main():
+    try:
+        async with client:
+            await client.start(os.getenv("TOKEN"))
+    finally:
+        con = getattr(client, "con", None)
+        if con is not None:
+            await con.close()
+
+asyncio.run(main())
